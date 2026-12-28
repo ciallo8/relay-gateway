@@ -1,0 +1,74 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay · 网关监控</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#162940;font:14px/1.6 system-ui,sans-serif}
+main{width:min(1120px,92%);margin:40px auto}header,form,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between}strong{font:700 24px monospace}strong i{color:#08796b}
+input,button,select{border:1px solid #ccdae4;background:white;color:inherit;padding:10px;border-radius:8px;max-width:100%}
+button{background:#12675e;color:white;cursor:pointer}h1{font-size:28px;margin:36px 0 0}h2{font-size:17px}
+p,small,th{color:#566b81}article,section{background:white;border:1px solid #dde4ed;border-radius:14px;padding:20px}
+article{flex:1;min-width:150px}b{display:block;font:600 24px monospace;margin-top:10px}
+section{margin-top:16px;overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left}
+td,th{padding:10px;border-bottom:1px solid #edf0f5;font-variant-numeric:tabular-nums}td:last-child{color:#06695f}
+#plot{display:flex;align-items:end;gap:2px;height:100px;border-bottom:1px solid #ced9e1}
+#plot div{background:#25a18e;flex:1;max-width:22px;border-radius:3px 3px 0 0}
+#plot .bad{background:#d46645}#status{min-height:22px}
+</style>
+<main><header><strong><i>≋</i> RELAY</strong>
+<form id="login"><input type="password" required placeholder="管理员密钥" aria-label="管理员密钥" autocomplete="off" id="secret">
+<button>连接监控</button></form></header>
+<h1>网关运行概览</h1><p id="status" role="status">连接后每 5 秒刷新，展示最近 100 次已准入请求。</p>
+<div id="panel" hidden><div class="row" id="cards"></div>
+<section><h2>节点状态</h2><div id="nodes" class="row"></div></section>
+<section><h2>请求耗时 · ms</h2><div id="plot"></div><small>从左到右按时间排列，橙色表示异常或尚未完成。悬停查看耗时。</small></section>
+<section><div class="row"><h2>最近调用</h2><select id="filter" aria-label="筛选调用"><option value="">全部状态</option><option value="issues">异常与待完成</option></select></div>
+<table><thead><tr><th>本地时间</th><th>请求 ID</th><th>模型</th><th>节点</th><th>尝试</th><th>耗时 ms</th><th>Token</th><th>状态</th></tr></thead><tbody id="logs"></tbody></table></section></div></main>
+<script>
+const el=id=>document.getElementById(id)
+const ok=r=>['200','done'].includes(r.result)
+function add(parent,tag,value){
+ const item=document.createElement(tag)
+ item.textContent=value??'—'
+ parent.append(item)
+ return item
+}
+let rows=[], timer, key='',seq=0
+function render(){
+ el('logs').replaceChildren()
+ for(const r of rows){
+  if(el('filter').value && ok(r))continue
+  const tr=add(el('logs'),'tr','')
+  for(const value of [new Date(r.started*1000).toLocaleTimeString(),r.id.slice(0,10),r.alias,r.node,r.attempts,r.ms,r.tokens,r.result])add(tr,'td',value)
+ }
+}
+async function refresh(){
+ const id=++seq
+ clearTimeout(timer)
+ try{
+  const res=await fetch('/admin/stats',{headers:{Authorization:'Bearer '+key},cache:'no-store'})
+  if(!res.ok)throw Error(res.status===401?'管理员密钥无效或未启用':'监控服务暂不可用')
+  const data=await res.json()
+  if(seq!==id)return
+  rows=data.calls
+  el('status').textContent=(data.adaptive?'加权最少在途请求':'平滑加权轮询')+' · 每个密钥每日 '+data.daily+' 次 · 最近 '+rows.length+' 次请求 · '+new Date().toLocaleTimeString()
+  for(const name of ['nodes','cards','plot'])el(name).replaceChildren()
+  const times=rows.map(r=>r.ms).filter(v=>v!=null).sort((a,b)=>a-b)
+  const billed=rows.filter(r=>r.usd!=null)
+  for(const [label,value] of [['成功 / 已准入',rows.filter(ok).length+' / '+rows.length],['P95 耗时 ms',times[Math.ceil(.95*times.length)-1]],['多次尝试',rows.filter(r=>r.attempts>1).length],['已知估算费用 USD',billed.length?billed.reduce((a,r)=>a+r.usd,0).toFixed(6):null]])
+   add(add(el('cards'),'article',label),'b',value)
+  for(const n of data.nodes)add(add(el('nodes'),'article',n.name+' · 权重 '+n.weight+' · 在途 '+n.busy),'b',n.state)
+  for(const r of [...rows].reverse()){
+   const bar=add(el('plot'),'div','')
+   bar.style.height=Math.max(3,100*r.ms/Math.max(1,...times))+'%'
+   bar.title=r.node+' · '+(r.ms??'—')+' ms'
+   if(!ok(r))bar.className='bad'
+  }
+  render()
+  el('panel').hidden=false
+  timer=setTimeout(refresh,5000)
+ }catch(err){if(seq===id){el('status').textContent=err.message;el('panel').hidden=true}}
+}
+el('filter').onchange=render
+el('login').onsubmit=e=>{e.preventDefault();key=el('secret').value;el('secret').value='';refresh()}
+</script></html>
